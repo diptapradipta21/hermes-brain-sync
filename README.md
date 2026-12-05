@@ -110,10 +110,10 @@ My-Obsidian-Vault/
 | `--agent-root PATH` | Path to AI agent working directory | `.` |
 | `--vault PATH` | Path to your Obsidian Vault directory | *(Required)* |
 | `--sync-folder NAME` | Subfolder name inside vault | `_Agent_Sync` |
-| `--push` | Commit and git push changes to remote Git vault | `False` |
+| `--push` | Commit and push forward-sync changes to the remote Git vault (rejected with `--restore`) | `False` |
 | `--restore` | Reverse sync: restore vault files into agent root | `False` |
 | `--dry-run` | Preview file operations without modifying disk or Git | `False` |
-| `--prune` | Remove stale files in destination not present in source | `False` |
+| `--prune` | Remove stale destination files and any folders left empty | `False` |
 | `--exclude PATTERN` | Additional glob pattern to ignore (repeatable) | `[]` |
 | `--commit-msg MSG` | Custom commit message for Git versioning | *(Auto-generated)* |
 | `--json` | Output machine-readable JSON summary | `False` |

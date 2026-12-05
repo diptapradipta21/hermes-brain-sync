@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from hermes_brain_sync import DEFAULT_EXCLUDES, collect_files, sync_brain, validate_sync_folder
+from hermes_brain_sync import DEFAULT_EXCLUDES, collect_files, run_cmd, sync_brain, validate_sync_folder
 
 
 class TestHermesBrainSync(unittest.TestCase):
@@ -181,6 +181,34 @@ class TestHermesBrainSync(unittest.TestCase):
         sync_brain(**kwargs)
         self.assertEqual(target.stat().st_mtime_ns, before)
         self.assertEqual(sync_brain(**kwargs)["counts"]["total"], 4)
+
+    def test_prune_removes_empty_directories(self):
+        stale = self.vault_dir / "_Agent_Sync" / "memories" / "old" / "deep.md"
+        stale.parent.mkdir(parents=True)
+        stale.write_text("old", encoding="utf-8")
+
+        res = sync_brain(
+            agent_root=str(self.agent_root),
+            vault_dir=str(self.vault_dir),
+            prune=True,
+            output_json=True,
+        )
+        self.assertEqual(res["pruned"], 1)
+        self.assertFalse(stale.parent.exists())
+
+    def test_run_cmd_times_out_instead_of_hanging(self):
+        ok, _, err = run_cmd([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.2)
+        self.assertFalse(ok)
+        self.assertIn("timed out", err)
+
+    def test_restore_with_push_rejected(self):
+        script = Path(__file__).resolve().parent.parent / "hermes_brain_sync.py"
+        proc = subprocess.run(
+            [sys.executable, str(script), "--vault", str(self.vault_dir), "--restore", "--push"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--push only applies to forward sync", proc.stderr)
 
 
 if __name__ == "__main__":

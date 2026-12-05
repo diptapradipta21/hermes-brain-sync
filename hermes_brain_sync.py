@@ -22,7 +22,7 @@ DEFAULT_EXCLUDES = [
 ]
 
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 
 
 def validate_sync_folder(sync_folder: str) -> Optional[str]:
@@ -36,8 +36,12 @@ def validate_sync_folder(sync_folder: str) -> Optional[str]:
     return None
 
 
-def run_cmd(cmd: List[str], cwd: Optional[Path] = None) -> Tuple[bool, str, str]:
-    res = subprocess.run(cmd, cwd=cwd, shell=False, capture_output=True, text=True)
+def run_cmd(cmd: List[str], cwd: Optional[Path] = None, timeout: int = 120) -> Tuple[bool, str, str]:
+    """Run a command without a shell. A hung git remote must not freeze the cron run."""
+    try:
+        res = subprocess.run(cmd, cwd=cwd, shell=False, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, "", f"command timed out after {timeout}s: {cmd[0]}"
     return res.returncode == 0, res.stdout.strip(), res.stderr.strip()
 
 
@@ -105,6 +109,14 @@ def mirror_directory(
                 if not dry_run:
                     (dst / dst_rel).unlink()
                 pruned += 1
+        # Files removed above can leave empty category folders behind.
+        if not dry_run:
+            for folder in sorted((p for p in dst.rglob("*") if p.is_dir()),
+                                 key=lambda p: len(p.parts), reverse=True):
+                try:
+                    folder.rmdir()
+                except OSError:
+                    pass
 
     return copied, pruned
 
@@ -282,6 +294,8 @@ def main() -> None:
     parser.add_argument("--json", action="store_true", help="Output machine-readable JSON summary")
 
     args = parser.parse_args()
+    if args.push and args.restore:
+        parser.error("--push only applies to forward sync; --restore writes back into the agent root")
     res = sync_brain(
         agent_root=args.agent_root,
         vault_dir=args.vault,
