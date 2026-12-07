@@ -20,6 +20,7 @@ Running autonomous AI coding agents (Hermes, Claude Code, AutoGen) on remote ser
 2. **Filters Heavy Build Artifacts:** Automatically excludes `.cache`, `node_modules`, `__pycache__`, and temporary locks.
 3. **Automated Git Rebase & Push:** Seamlessly commits changes and pushes them to your private/team Obsidian Git repository.
 4. **Agent Orchestration Ready:** Includes `--dry-run`, `--json` telemetry, and custom exclusions for automated cron pipelines.
+5. **Fail-Fast Path Checks:** A missing `--agent-root`, or a vault path that points at a regular file, exits with a clear error instead of reporting a successful sync of zero files.
 
 ---
 

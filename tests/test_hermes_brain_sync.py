@@ -211,5 +211,27 @@ class TestHermesBrainSync(unittest.TestCase):
         self.assertIn("--push only applies to forward sync", proc.stderr)
 
 
+    def test_missing_agent_root_fails_instead_of_syncing_nothing(self):
+        missing = Path(self.test_dir) / "absent-agent"
+        res = sync_brain(agent_root=str(missing), vault_dir=str(self.vault_dir), output_json=True)
+        self.assertEqual(res["status"], "error")
+        self.assertIn("Agent root is not a directory", res["error"])
+        self.assertFalse((self.vault_dir / "_Agent_Sync").exists())
+
+    def test_agent_root_that_is_a_file_fails_cleanly(self):
+        agent_file = Path(self.test_dir) / "agent.txt"
+        agent_file.write_text("not a directory", encoding="utf-8")
+        res = sync_brain(agent_root=str(agent_file), vault_dir=str(self.vault_dir), output_json=True)
+        self.assertEqual(res["status"], "error")
+        self.assertIn("Agent root is not a directory", res["error"])
+
+    def test_vault_path_that_is_a_file_fails_cleanly(self):
+        vault_file = Path(self.test_dir) / "vault.txt"
+        vault_file.write_text("not a directory", encoding="utf-8")
+        res = sync_brain(agent_root=str(self.agent_root), vault_dir=str(vault_file), output_json=True)
+        self.assertEqual(res["status"], "error")
+        self.assertIn("Vault path is not a directory", res["error"])
+
+
 if __name__ == "__main__":
     unittest.main()

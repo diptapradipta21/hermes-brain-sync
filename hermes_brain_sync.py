@@ -22,7 +22,7 @@ DEFAULT_EXCLUDES = [
 ]
 
 
-__version__ = "1.1.1"
+__version__ = "1.1.2"
 
 
 def validate_sync_folder(sync_folder: str) -> Optional[str]:
@@ -177,6 +177,20 @@ def sync_brain(
         "git_output": None,
         "error": None,
     }
+
+    if not agent_path.exists() or not agent_path.is_dir():
+        result["status"] = "error"
+        result["error"] = f"Agent root is not a directory: {agent_path}"
+        if not output_json:
+            print("[!] Error: " + result["error"], file=sys.stderr)
+        return result
+
+    if vault_path.exists() and not vault_path.is_dir():
+        result["status"] = "error"
+        result["error"] = f"Vault path is not a directory: {vault_path}"
+        if not output_json:
+            print("[!] Error: " + result["error"], file=sys.stderr)
+        return result
 
     if restore:
         src_base = sync_path
