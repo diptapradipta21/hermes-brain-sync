@@ -21,6 +21,8 @@ Running autonomous AI coding agents (Hermes, Claude Code, AutoGen) on remote ser
 3. **Automated Git Rebase & Push:** Seamlessly commits changes and pushes them to your private/team Obsidian Git repository.
 4. **Agent Orchestration Ready:** Includes `--dry-run`, `--json` telemetry, and custom exclusions for automated cron pipelines.
 5. **Fail-Fast Path Checks:** A missing `--agent-root`, or a vault path that points at a regular file, exits with a clear error instead of reporting a successful sync of zero files.
+6. **Scoped Sync:** `--categories memories,scripts` mirrors only the folders you care about, so a restore or backup job can target one slice of the agent brain.
+7. **Honest Telemetry:** copied, skipped (identical files), and pruned counts are reported separately, and `--dry-run --prune` lists every file a real prune would delete.
 
 ---
 
@@ -58,6 +60,17 @@ python3 hermes_brain_sync.py --vault /path/to/obsidian-vault --agent-root /path/
 python3 hermes_brain_sync.py --agent-root . --vault /path/to/vault --json
 ```
 
+### 5. Mirror Only Selected Categories
+```bash
+# Back up memories and custom scripts, skip the skills library
+python3 hermes_brain_sync.py --agent-root . --vault /path/to/vault --categories memories,scripts --push
+```
+
+### 6. Preview What a Prune Would Delete
+```bash
+python3 hermes_brain_sync.py --agent-root . --vault /path/to/vault --prune --dry-run
+```
+
 Output:
 ```json
 {
@@ -68,20 +81,28 @@ Output:
   "sync_dir": "/opt/data/vault/_Agent_Sync",
   "dry_run": false,
   "prune": false,
+  "categories": [
+    "memories",
+    "skills",
+    "scripts"
+  ],
   "counts": {
     "memories": 4,
     "skills": 12,
     "scripts": 6,
-    "total": 22
+    "total": 22,
+    "copied": 3,
+    "skipped": 19
   },
   "pruned": 0,
+  "pruned_files": [],
   "git_pushed": false,
   "git_output": null,
   "error": null
 }
 ```
 
-### 5. Automated Cron Job (Sync Every Hour)
+### 7. Automated Cron Job (Sync Every Hour)
 ```cron
 0 * * * * python3 /path/to/hermes_brain_sync.py --agent-root /opt/data --vault /opt/data/obsidian-vault --push >> /var/log/brain_sync.log 2>&1
 ```
@@ -116,6 +137,7 @@ My-Obsidian-Vault/
 | `--dry-run` | Preview file operations without modifying disk or Git | `False` |
 | `--prune` | Remove stale destination files and any folders left empty | `False` |
 | `--exclude PATTERN` | Additional glob pattern to ignore (repeatable) | `[]` |
+| `--categories LIST` | Comma-separated subset of `memories,skills,scripts` to mirror (repeatable) | all three |
 | `--commit-msg MSG` | Custom commit message for Git versioning | *(Auto-generated)* |
 | `--json` | Output machine-readable JSON summary | `False` |
 | `--version` | Print version and exit | |
@@ -125,7 +147,7 @@ My-Obsidian-Vault/
 ## 🧪 Running Tests
 
 ```bash
-python3 tests/test_hermes_brain_sync.py
+python3 -m unittest discover -s tests -v
 ```
 
 ---
@@ -134,6 +156,7 @@ python3 tests/test_hermes_brain_sync.py
 - Never store plaintext API keys or credentials in synced directories.
 - Always use a dedicated SSH deploy key with write permissions for your private vault repository.
 - `--sync-folder` only accepts relative paths inside the vault; absolute paths and `..` segments are rejected so a mirror can never write outside the vault.
+- `--categories` rejects unknown names with a non-zero exit instead of silently syncing nothing.
 
 ---
 

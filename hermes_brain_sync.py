@@ -22,7 +22,35 @@ DEFAULT_EXCLUDES = [
 ]
 
 
-__version__ = "1.1.2"
+__version__ = "1.2.0"
+
+SYNC_CATEGORIES = ("memories", "skills", "scripts")
+
+
+def resolve_categories(raw):
+    """Normalise --categories input into an ordered, de-duplicated list.
+
+    Accepts repeated flags and comma-separated values. Raises ValueError for an
+    unknown category or an empty selection so a typo cannot silently sync nothing.
+    """
+    if not raw:
+        return list(SYNC_CATEGORIES)
+
+    chosen = []
+    for chunk in raw:
+        for name in str(chunk).split(","):
+            name = name.strip().lower()
+            if not name:
+                continue
+            if name not in SYNC_CATEGORIES:
+                raise ValueError(
+                    "unknown category %r; choose from %s" % (name, ", ".join(SYNC_CATEGORIES))
+                )
+            if name not in chosen:
+                chosen.append(name)
+    if not chosen:
+        raise ValueError("--categories needs at least one of: %s" % ", ".join(SYNC_CATEGORIES))
+    return chosen
 
 
 def validate_sync_folder(sync_folder: str) -> Optional[str]:
@@ -86,29 +114,45 @@ def mirror_directory(
     exclude_patterns: List[str],
     dry_run: bool = False,
     prune: bool = False,
-) -> Tuple[int, int]:
-    """Mirrors files from src to dst. Returns (copied_count, pruned_count)."""
+) -> Dict[str, Any]:
+    """Mirror files from src to dst and return copy statistics.
+
+    processed counts every source file considered, copied the files actually
+    written, skipped the ones already identical (size and mtime), and pruned the
+    destination files removed because the source dropped them. pruned_files
+    lists those removals as posix paths so a dry run can show exactly what a
+    real prune would delete.
+    """
     rel_files = collect_files(src, exclude_patterns) if src.exists() else []
     src_set = set(rel_files)
-    copied = 0
+    stats: Dict[str, Any] = {
+        "processed": 0,
+        "copied": 0,
+        "skipped": 0,
+        "pruned": 0,
+        "pruned_files": [],
+    }
+
     for rel in rel_files:
+        stats["processed"] += 1
         src_file = src / rel
         dst_file = dst / rel
+        if dst_file.exists() and _same_file(src_file, dst_file):
+            stats["skipped"] += 1
+            continue
         if not dry_run:
             dst_file.parent.mkdir(parents=True, exist_ok=True)
-            if _same_file(src_file, dst_file):
-                copied += 1
-                continue
             shutil.copy2(src_file, dst_file)
-        copied += 1
+        stats["copied"] += 1
 
-    pruned = 0
     if prune and dst.exists():
         for dst_rel in collect_files(dst, [".git"]):
-            if dst_rel not in src_set:
-                if not dry_run:
-                    (dst / dst_rel).unlink()
-                pruned += 1
+            if dst_rel in src_set:
+                continue
+            stats["pruned"] += 1
+            stats["pruned_files"].append(dst_rel.as_posix())
+            if not dry_run:
+                (dst / dst_rel).unlink()
         # Files removed above can leave empty category folders behind.
         if not dry_run:
             for folder in sorted((p for p in dst.rglob("*") if p.is_dir()),
@@ -118,7 +162,7 @@ def mirror_directory(
                 except OSError:
                     pass
 
-    return copied, pruned
+    return stats
 
 
 def detect_git_branch(repo_path: Path) -> str:
@@ -139,7 +183,26 @@ def sync_brain(
     custom_excludes: Optional[List[str]] = None,
     commit_msg: Optional[str] = None,
     output_json: bool = False,
+    categories: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
+    try:
+        selected_categories = resolve_categories(categories)
+    except ValueError as exc:
+        msg = "Invalid --categories: %s" % exc
+        if not output_json:
+            print("[!] Error: " + msg, file=sys.stderr)
+        return {
+            "status": "error",
+            "mode": "restore" if restore else "sync",
+            "error": msg,
+            "counts": {"memories": 0, "skills": 0, "scripts": 0, "total": 0,
+                       "copied": 0, "skipped": 0},
+            "pruned": 0,
+            "pruned_files": [],
+            "git_pushed": False,
+            "git_output": None,
+        }
+
     folder_error = validate_sync_folder(sync_folder)
     if folder_error:
         msg = f"Invalid --sync-folder: {folder_error}"
@@ -149,7 +212,9 @@ def sync_brain(
             "status": "error",
             "mode": "restore" if restore else "sync",
             "error": msg,
-            "counts": {"memories": 0, "skills": 0, "scripts": 0, "total": 0},
+            "counts": {"memories": 0, "skills": 0, "scripts": 0, "total": 0,
+                       "copied": 0, "skipped": 0},
+            "pruned_files": [],
             "pruned": 0,
             "git_pushed": False,
             "git_output": None,
@@ -171,8 +236,11 @@ def sync_brain(
         "sync_dir": str(sync_path),
         "dry_run": dry_run,
         "prune": prune,
-        "counts": {"memories": 0, "skills": 0, "scripts": 0, "total": 0},
+        "categories": selected_categories,
+        "counts": {"memories": 0, "skills": 0, "scripts": 0, "total": 0,
+                   "copied": 0, "skipped": 0},
         "pruned": 0,
+        "pruned_files": [],
         "git_pushed": False,
         "git_output": None,
         "error": None,
@@ -214,18 +282,31 @@ def sync_brain(
 
     total_cnt = 0
     total_pruned = 0
-    for cat in ["memories", "skills", "scripts"]:
+    for cat in selected_categories:
         src_cat = src_base / cat
         dst_cat = dst_base / cat
-        cnt, pruned_cnt = mirror_directory(
+        stats = mirror_directory(
             src_cat, dst_cat, excludes, dry_run=dry_run, prune=prune
         )
-        result["counts"][cat] = cnt
-        total_cnt += cnt
-        total_pruned += pruned_cnt
-        if not output_json and (cnt > 0 or pruned_cnt > 0):
-            prune_info = f", {pruned_cnt} pruned" if pruned_cnt > 0 else ""
-            print(f"  -> {cat.capitalize()}: {cnt} file(s) mirrored{prune_info}.")
+        result["counts"][cat] = stats["processed"]
+        result["counts"]["copied"] += stats["copied"]
+        result["counts"]["skipped"] += stats["skipped"]
+        total_cnt += stats["processed"]
+        total_pruned += stats["pruned"]
+        result["pruned_files"].extend(cat + "/" + rel for rel in stats["pruned_files"])
+        if not output_json and (stats["processed"] > 0 or stats["pruned"] > 0):
+            if dry_run and stats["copied"]:
+                label = "would copy"
+            elif stats["copied"]:
+                label = "new or changed"
+            else:
+                label = "no changes"
+            prune_info = (", %d pruned" % stats["pruned"]) if stats["pruned"] > 0 else ""
+            print("  -> %s: %d file(s), %d %s%s." % (
+                cat.capitalize(), stats["processed"], stats["copied"], label, prune_info))
+            if dry_run and stats["pruned_files"]:
+                for rel in stats["pruned_files"][:20]:
+                    print("     would prune: %s/%s" % (cat, rel))
 
     result["counts"]["total"] = total_cnt
     result["pruned"] = total_pruned
@@ -304,6 +385,10 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="Preview sync actions without modifying filesystem or Git")
     parser.add_argument("--prune", action="store_true", help="Prune stale files in destination not present in source")
     parser.add_argument("--exclude", action="append", default=[], help="Additional glob pattern to exclude (repeatable)")
+    parser.add_argument(
+        "--categories", action="append", default=[],
+        help="Comma-separated subset of memories,skills,scripts to mirror (default: all)",
+    )
     parser.add_argument("--commit-msg", default=None, help="Custom commit message for Git versioning")
     parser.add_argument("--json", action="store_true", help="Output machine-readable JSON summary")
 
@@ -321,6 +406,7 @@ def main() -> None:
         custom_excludes=args.exclude,
         commit_msg=args.commit_msg,
         output_json=args.json,
+        categories=args.categories,
     )
 
     if args.json:
