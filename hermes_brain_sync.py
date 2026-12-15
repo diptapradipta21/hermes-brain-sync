@@ -22,7 +22,7 @@ DEFAULT_EXCLUDES = [
 ]
 
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 SYNC_CATEGORIES = ("memories", "skills", "scripts")
 
@@ -114,6 +114,7 @@ def mirror_directory(
     exclude_patterns: List[str],
     dry_run: bool = False,
     prune: bool = False,
+    max_prune: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Mirror files from src to dst and return copy statistics.
 
@@ -122,8 +123,15 @@ def mirror_directory(
     destination files removed because the source dropped them. pruned_files
     lists those removals as posix paths so a dry run can show exactly what a
     real prune would delete.
+
+    Pruning never runs for a category whose source directory is missing, which
+    guards the vault copy when --agent-root is misconfigured or a brand new
+    agent has no such folder yet. max_prune refuses the whole prune before any
+    deletion when more than that many files would go, reporting prune_error so
+    a typo cannot mass-delete the mirror.
     """
-    rel_files = collect_files(src, exclude_patterns) if src.exists() else []
+    src_exists = src.exists()
+    rel_files = collect_files(src, exclude_patterns) if src_exists else []
     src_set = set(rel_files)
     stats: Dict[str, Any] = {
         "processed": 0,
@@ -131,6 +139,8 @@ def mirror_directory(
         "skipped": 0,
         "pruned": 0,
         "pruned_files": [],
+        "prune_guarded": False,
+        "prune_error": None,
     }
 
     for rel in rel_files:
@@ -146,24 +156,31 @@ def mirror_directory(
         stats["copied"] += 1
 
     if prune and dst.exists():
-        for dst_rel in collect_files(dst, [".git"]):
-            if dst_rel in src_set:
-                continue
-            stats["pruned"] += 1
-            stats["pruned_files"].append(dst_rel.as_posix())
+        if not src_exists:
+            stats["prune_guarded"] = True
+        else:
+            stale = [rel for rel in collect_files(dst, [".git"]) if rel not in src_set]
+            if max_prune is not None and len(stale) > max_prune:
+                stats["prune_error"] = (
+                    "Refusing to prune %d file(s) in %s; --max-prune is %d"
+                    % (len(stale), dst, max_prune)
+                )
+                return stats
+            for dst_rel in stale:
+                stats["pruned"] += 1
+                stats["pruned_files"].append(dst_rel.as_posix())
+                if not dry_run:
+                    (dst / dst_rel).unlink()
+            # Files removed above can leave empty category folders behind.
             if not dry_run:
-                (dst / dst_rel).unlink()
-        # Files removed above can leave empty category folders behind.
-        if not dry_run:
-            for folder in sorted((p for p in dst.rglob("*") if p.is_dir()),
-                                 key=lambda p: len(p.parts), reverse=True):
-                try:
-                    folder.rmdir()
-                except OSError:
-                    pass
+                for folder in sorted((p for p in dst.rglob("*") if p.is_dir()),
+                                     key=lambda p: len(p.parts), reverse=True):
+                    try:
+                        folder.rmdir()
+                    except OSError:
+                        pass
 
     return stats
-
 
 def detect_git_branch(repo_path: Path) -> str:
     ok, out, _ = run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_path)
@@ -184,6 +201,7 @@ def sync_brain(
     commit_msg: Optional[str] = None,
     output_json: bool = False,
     categories: Optional[List[str]] = None,
+    max_prune: Optional[int] = None,
 ) -> Dict[str, Any]:
     try:
         selected_categories = resolve_categories(categories)
@@ -199,6 +217,7 @@ def sync_brain(
                        "copied": 0, "skipped": 0},
             "pruned": 0,
             "pruned_files": [],
+            "prune_guarded": [],
             "git_pushed": False,
             "git_output": None,
         }
@@ -241,6 +260,7 @@ def sync_brain(
                    "copied": 0, "skipped": 0},
         "pruned": 0,
         "pruned_files": [],
+        "prune_guarded": [],
         "git_pushed": False,
         "git_output": None,
         "error": None,
@@ -286,8 +306,19 @@ def sync_brain(
         src_cat = src_base / cat
         dst_cat = dst_base / cat
         stats = mirror_directory(
-            src_cat, dst_cat, excludes, dry_run=dry_run, prune=prune
+            src_cat, dst_cat, excludes, dry_run=dry_run, prune=prune,
+            max_prune=max_prune,
         )
+        if stats.get("prune_error"):
+            result["status"] = "error"
+            result["error"] = stats["prune_error"]
+            if not output_json:
+                print("[!] Error: " + stats["prune_error"], file=sys.stderr)
+            return result
+        if stats.get("prune_guarded"):
+            result["prune_guarded"].append(cat)
+            if not output_json:
+                print("  -> %s: prune skipped (source folder missing)." % cat.capitalize())
         result["counts"][cat] = stats["processed"]
         result["counts"]["copied"] += stats["copied"]
         result["counts"]["skipped"] += stats["skipped"]
@@ -389,10 +420,13 @@ def main() -> None:
         "--categories", action="append", default=[],
         help="Comma-separated subset of memories,skills,scripts to mirror (default: all)",
     )
+    parser.add_argument("--max-prune", type=int, default=None, metavar="N", help="Abort without deleting if --prune would remove more than N files")
     parser.add_argument("--commit-msg", default=None, help="Custom commit message for Git versioning")
     parser.add_argument("--json", action="store_true", help="Output machine-readable JSON summary")
 
     args = parser.parse_args()
+    if args.max_prune is not None and args.max_prune < 0:
+        parser.error("--max-prune must be zero or greater")
     if args.push and args.restore:
         parser.error("--push only applies to forward sync; --restore writes back into the agent root")
     res = sync_brain(
@@ -407,6 +441,7 @@ def main() -> None:
         commit_msg=args.commit_msg,
         output_json=args.json,
         categories=args.categories,
+        max_prune=args.max_prune,
     )
 
     if args.json:

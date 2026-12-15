@@ -233,5 +233,64 @@ class TestHermesBrainSync(unittest.TestCase):
         self.assertIn("Vault path is not a directory", res["error"])
 
 
+    def test_prune_is_skipped_when_source_category_is_missing(self):
+        sync_brain(agent_root=str(self.agent_root), vault_dir=str(self.vault_dir), output_json=True)
+        vault_script = self.vault_dir / "_Agent_Sync" / "scripts" / "tool.py"
+        self.assertTrue(vault_script.exists())
+
+        shutil.rmtree(self.agent_root / "scripts")
+        res = sync_brain(
+            agent_root=str(self.agent_root),
+            vault_dir=str(self.vault_dir),
+            prune=True,
+            output_json=True,
+        )
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["pruned"], 0)
+        self.assertIn("scripts", res["prune_guarded"])
+        self.assertTrue(vault_script.exists())
+
+    def test_max_prune_blocks_deletion_before_anything_is_removed(self):
+        sync_brain(agent_root=str(self.agent_root), vault_dir=str(self.vault_dir), output_json=True)
+        vault_memories = self.vault_dir / "_Agent_Sync" / "memories"
+        for name in ("stale1.md", "stale2.md", "stale3.md"):
+            (vault_memories / name).write_text("old", encoding="utf-8")
+        res = sync_brain(
+            agent_root=str(self.agent_root),
+            vault_dir=str(self.vault_dir),
+            prune=True,
+            max_prune=2,
+            output_json=True,
+        )
+        self.assertEqual(res["status"], "error")
+        self.assertIn("--max-prune", res["error"])
+        for name in ("stale1.md", "stale2.md", "stale3.md"):
+            self.assertTrue((vault_memories / name).exists())
+
+    def test_max_prune_allows_prune_at_or_below_limit(self):
+        sync_brain(agent_root=str(self.agent_root), vault_dir=str(self.vault_dir), output_json=True)
+        vault_memories = self.vault_dir / "_Agent_Sync" / "memories"
+        for name in ("stale1.md", "stale2.md"):
+            (vault_memories / name).write_text("old", encoding="utf-8")
+        res = sync_brain(
+            agent_root=str(self.agent_root),
+            vault_dir=str(self.vault_dir),
+            prune=True,
+            max_prune=2,
+            output_json=True,
+        )
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["pruned"], 2)
+
+    def test_negative_max_prune_rejected(self):
+        script = Path(__file__).resolve().parent.parent / "hermes_brain_sync.py"
+        proc = subprocess.run(
+            [sys.executable, str(script), "--vault", str(self.vault_dir), "--max-prune", "-1"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--max-prune", proc.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

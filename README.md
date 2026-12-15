@@ -23,6 +23,7 @@ Running autonomous AI coding agents (Hermes, Claude Code, AutoGen) on remote ser
 5. **Fail-Fast Path Checks:** A missing `--agent-root`, or a vault path that points at a regular file, exits with a clear error instead of reporting a successful sync of zero files.
 6. **Scoped Sync:** `--categories memories,scripts` mirrors only the folders you care about, so a restore or backup job can target one slice of the agent brain.
 7. **Honest Telemetry:** copied, skipped (identical files), and pruned counts are reported separately, and `--dry-run --prune` lists every file a real prune would delete.
+8. **Prune Guardrails:** a category whose source folder is missing is never pruned, so a wrong `--agent-root` cannot wipe the vault copy. `--max-prune N` aborts the whole prune before deleting anything when more than N files would go.
 
 ---
 
@@ -69,6 +70,11 @@ python3 hermes_brain_sync.py --agent-root . --vault /path/to/vault --categories 
 ### 6. Preview What a Prune Would Delete
 ```bash
 python3 hermes_brain_sync.py --agent-root . --vault /path/to/vault --prune --dry-run
+```
+
+To cap the blast radius, add a file limit. If more files than the limit would be deleted, nothing is removed and the run exits with an error:
+```bash
+python3 hermes_brain_sync.py --agent-root . --vault /path/to/vault --prune --max-prune 25
 ```
 
 Output:
